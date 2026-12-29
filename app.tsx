@@ -54,6 +54,19 @@ function flagLabel(flag: string): string {
   return FLAG_LABELS[flag] ?? flag;
 }
 
+function targetNeedsFix(target: ReconTarget): boolean {
+  return (
+    !target.exists ||
+    Boolean(target.error) ||
+    target.dirtyFiles > 0 ||
+    target.ahead > 0 ||
+    target.behind > 0 ||
+    target.upstreamGone ||
+    target.detached ||
+    target.envMissingKeys.length > 0
+  );
+}
+
 interface DiffState {
   targetId: string;
   file: string | null;
@@ -520,6 +533,21 @@ function ReconPage() {
     [rpc],
   );
 
+  const solveAll = useCallback(async (): Promise<boolean> => {
+    setActionBusy("all:solve");
+    try {
+      const result = await rpc.call("recon_solve_all", {});
+      setFlash({ tone: result.ok ? "ok" : "error", text: result.message });
+      if (result.ok) await load(true);
+      return result.ok;
+    } catch (err) {
+      setFlash({ tone: "error", text: err instanceof Error ? err.message : String(err) });
+      return false;
+    } finally {
+      setActionBusy(null);
+    }
+  }, [rpc, load]);
+
   const showDiff = useCallback(
     async (target: ReconTarget, file: string | null) => {
       setDiff({ targetId: target.id, file, text: "", truncated: false, binary: false, loading: true, error: null });
@@ -554,6 +582,8 @@ function ReconPage() {
     () => targets.filter((target) => !target.exists && target.kind === "environment").length,
     [targets],
   );
+  const problemCount = useMemo(() => targets.filter(targetNeedsFix).length, [targets]);
+  const solvingAll = actionBusy === "all:solve";
 
   const cleanMissing = async () => {
     if (cleaning) return;
@@ -686,7 +716,19 @@ function ReconPage() {
           ]}
           warnings={snapshot?.warnings.length ?? 0}
           warningDetail={snapshot?.warnings.join(" · ")}
-          busy={actionBusy ? "azione git…" : scanning ? "scansione…" : cleaning ? "pulizia…" : loading ? "carico…" : null}
+          busy={
+            actionBusy
+              ? actionBusy.includes(":solve")
+                ? "Cloudroom al lavoro…"
+                : "azione git…"
+              : scanning
+                ? "scansione…"
+                : cleaning
+                  ? "pulizia…"
+                  : loading
+                    ? "carico…"
+                    : null
+          }
         />
         <ShortcutHelp
           open={showHelp}
@@ -886,6 +928,25 @@ function ReconPage() {
               </span>
             }
           />
+
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 border-b px-0 py-2"
+            style={{ borderColor: C.lineSoft }}
+          >
+            <div className="min-w-0 text-[10px] uppercase tracking-[0.12em]" style={{ color: problemCount > 0 ? C.warn : C.ok }}>
+              {problemCount > 0 ? `${problemCount} problemi rilevati` : "nessun problema rilevato"}
+              <span className="ml-2 normal-case tracking-normal" style={{ color: C.faint }}>
+                un tasto: Cloudroom sistema tutto
+              </span>
+            </div>
+            <TermButton
+              onClick={() => void solveAll()}
+              disabled={solvingAll || scanning || loading || cleaning || problemCount === 0}
+              title="Pulisce i workspace mancanti e apre un thread Cloudroom che risolve tutti i problemi"
+            >
+              {solvingAll ? "Risolvo tutti…" : problemCount > 0 ? `Risolvi tutti (${problemCount})` : "Risolvi tutti"}
+            </TermButton>
+          </div>
 
           <div
             className="relative flex h-[150px] items-center gap-4 overflow-hidden border-b px-0"

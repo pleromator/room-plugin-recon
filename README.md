@@ -37,6 +37,7 @@ Per ogni workspace: branch/upstream/ahead/behind, file sporchi e untracked (con 
 Cliccando un workspace git si apre il pannello decisioni:
 
 - **Risolvi tu**: apre un thread Cloudroom sul progetto del workspace, passando path, branch, ahead/behind, file sporchi e flag; l'agente diagnostica e sistema il workspace (utile anche per falsi positivi come `core.filemode` su Windows)
+- **Risolvi tutti**: tasto globale nella mappa workspace; pulisce automaticamente i workspace mancanti e apre un solo thread Cloudroom con tutti i problemi rilevati (path mancanti, git, env) da risolvere
 - **Elenco modifiche**: stato (`M`, `A`, `D`, `R`, `??`), path e pulsante `diff` per file; `diff completo` per l'intero workspace
 - **Commit tutto**: campo messaggio (Invio o pulsante) → `git add -A && git commit -m ...`
 - **Stash**: `git stash push --include-untracked` (recuperabile con `git stash pop`)

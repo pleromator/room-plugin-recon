@@ -31,6 +31,7 @@ Recon è la mappa di ricognizione locale: legge repository e workspace configura
 
 - Clic sul workspace git selezionato → pannello decisioni con elenco `changes` (path, stato, staged/untracked), diff per file e diff completo.
 - `solve`: `threads.spawn` nel progetto del workspace con prompt costruito da path, branch, ahead/behind, ultimo commit, file sporchi, chiavi env mancanti e flag; il thread Cloudroom diagnostica e risolve. UI: tasto **Risolvi tu**.
+- `solve_all`: pulizia automatica dei workspace mancanti (`cleanupMissingEnvironments`) e un solo `threads.spawn` con tutti i target problematici. UI: tasto globale **Risolvi tutti (N)** nella mappa workspace.
 - `commit`: `git add -A && git commit -m <messaggio>` (messaggio obbligatorio, max 400 caratteri).
 - `stash`: `git stash push --include-untracked -m "recon <timestamp>"`.
 - `discard`: conferma in UI, poi `git restore --staged --worktree -- .` + `git clean -fd` (gli ignored restano; irreversibile).
@@ -45,6 +46,7 @@ Recon è la mappa di ricognizione locale: legge repository e workspace configura
 - `recon_cleanup_missing({})` → pulizia ambienti mancanti
 - `recon_git_action({ targetId, action, message? })` → `{ ok, action, message, snapshot }`
 - `recon_solve({ targetId })` → `{ ok, threadId, message }`
+- `recon_solve_all({})` → `{ ok, threadId, message }`
 - `recon_diff({ targetId, file? })` → `{ text, truncated, binary }`
 
 ## Dati

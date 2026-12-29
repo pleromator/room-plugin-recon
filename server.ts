@@ -150,6 +150,10 @@ export const rpcContract = defineRpcContract({
     input: z.object({ targetId: z.string() }),
     output: solveResponseSchema,
   },
+  recon_solve_all: {
+    input: z.object({}),
+    output: solveResponseSchema,
+  },
   recon_diff: {
     input: z.object({
       targetId: z.string(),
@@ -392,39 +396,86 @@ export default async function plugin(room: RoomPluginApi) {
     throw new Error("Nessun progetto Cloudroom collegato a questo workspace.");
   };
 
+  const hasProblem = (target: ReconTarget): boolean =>
+    !target.exists ||
+    Boolean(target.error) ||
+    target.dirtyFiles > 0 ||
+    target.ahead > 0 ||
+    target.behind > 0 ||
+    target.upstreamGone ||
+    target.detached ||
+    target.envMissingKeys.length > 0;
+
+  const describeTarget = (target: ReconTarget): string[] => {
+    const lines: string[] = [`Workspace: ${target.label} (${target.path})`];
+    if (target.projectName) {
+      lines.push(`Progetto: ${target.projectName}${target.environmentName ? ` · ambiente ${target.environmentName}` : ""}`);
+    }
+    if (!target.exists) {
+      lines.push(`Path MANCANTE${target.error ? ` · ${target.error}` : ""}${target.kind === "environment" ? " · ambiente/worktree orfano" : ""}`);
+    } else if (!target.isGitRepo) {
+      lines.push("Non è un repository git.");
+    } else {
+      lines.push(
+        `Stato git: branch ${target.branch ?? "HEAD staccato"}${target.tracking ? ` → ${target.tracking}` : ""} · ahead ${target.ahead} · behind ${target.behind} · sporchi ${target.dirtyFiles} (${target.untrackedFiles} untracked)`,
+      );
+      if (target.upstreamGone) lines.push("Upstream sparito: il branch non ha più un tracking valido.");
+      if (target.detached) lines.push("HEAD staccato: serve tornare su un branch.");
+      if (target.lastCommit) {
+        lines.push(`Ultimo commit: ${target.lastCommit.hash} · ${target.lastCommit.subject}`);
+      }
+      if (target.changes.length > 0) {
+        lines.push("File modificati:");
+        for (const change of target.changes.slice(0, 30)) {
+          lines.push(`- ${change.untracked ? "??" : change.status} ${change.path}`);
+        }
+        if (target.changesTruncated || target.changes.length > 30) {
+          lines.push(`- … altri ${Math.max(0, target.dirtyFiles - Math.min(30, target.changes.length))} file`);
+        }
+      } else {
+        lines.push("Working tree pulito.");
+      }
+      if (target.envMissingKeys.length > 0) {
+        lines.push(`Chiavi .env mancanti: ${target.envMissingKeys.join(", ")}`);
+      }
+    }
+    if (target.flags.length > 0) lines.push(`Flag Recon: ${target.flags.join(", ")}`);
+    return lines;
+  };
+
   const buildSolvePrompt = (target: ReconTarget): string => {
     const lines: string[] = [
       "Recon ha rilevato questo workspace locale e ti chiede di risolvere la situazione.",
       "",
-      `Workspace: ${target.label} (${target.path})`,
-      `Stato git: branch ${target.branch ?? "HEAD staccato"}${target.tracking ? ` → ${target.tracking}` : ""} · ahead ${target.ahead} · behind ${target.behind} · sporchi ${target.dirtyFiles} (${target.untrackedFiles} untracked)`,
-    ];
-    if (target.upstreamGone) lines.push("Upstream sparito: il branch non ha più un tracking valido.");
-    if (target.detached) lines.push("HEAD staccato: serve tornare su un branch.");
-    if (target.lastCommit) {
-      lines.push(`Ultimo commit: ${target.lastCommit.hash} · ${target.lastCommit.subject}`);
-    }
-    if (target.changes.length > 0) {
-      lines.push("File modificati:");
-      for (const change of target.changes.slice(0, 30)) {
-        lines.push(`- ${change.untracked ? "??" : change.status} ${change.path}`);
-      }
-      if (target.changesTruncated || target.changes.length > 30) {
-        lines.push(`- … altri ${Math.max(0, target.dirtyFiles - Math.min(30, target.changes.length))} file`);
-      }
-    } else {
-      lines.push("Working tree pulito.");
-    }
-    if (target.envMissingKeys.length > 0) {
-      lines.push(`Chiavi .env mancanti: ${target.envMissingKeys.join(", ")}`);
-    }
-    if (target.flags.length > 0) lines.push(`Flag Recon: ${target.flags.join(", ")}`);
-    lines.push(
+      ...describeTarget(target),
       "",
       "Obiettivo: sistema il workspace in modo che il working tree sia pulito e il branch allineato al suo upstream (pull/rebase, commit o pulizia dei file spuri, push se ci sono commit locali), senza perdere modifiche importanti.",
       "Diagnostica anche eventuali falsi positivi (per esempio permessi file o core.filemode su Windows).",
       "Se il workspace è sul computer dell'utente e serve accesso locale, usa room-cli mac run (o chiedi all'utente se l'accesso non è attivo).",
       "Alla fine verifica con git status e rispondi con cosa hai fatto.",
+    ];
+    return lines.join("\n");
+  };
+
+  const buildSolveAllPrompt = (targets: ReconTarget[], cleanupNote: string | null): string => {
+    const lines: string[] = [
+      `Recon ha rilevato ${targets.length} problemi in ${targets.length === 1 ? "un workspace" : `${targets.length} workspace`} e ti chiede di risolverli tutti.`,
+      "",
+    ];
+    if (cleanupNote) lines.push(cleanupNote, "");
+    targets.forEach((target, index) => {
+      lines.push(`### ${index + 1}. ${target.label}`);
+      lines.push(...describeTarget(target));
+      lines.push("");
+    });
+    lines.push(
+      "Obiettivo: risolvi TUTTI i problemi elencati qui sopra, in un colpo solo.",
+      "- Path mancanti / ambienti orfani: se restano riferimenti a worktree o ambienti inesistenti, puliscili (room-cli recon clean oppure archiveThreads + environments.delete) e verifica che la mappa non mostri più errori.",
+      "- Repository git: working tree pulito e branch allineato all'upstream (pull/rebase, commit o pulizia dei file spuri, push se ci sono commit locali), senza perdere modifiche importanti; sistema anche upstream sparito, HEAD staccato, ahead/behind.",
+      "- Chiavi .env mancanti: aggiungi valori o placeholder sensati, oppure spiega cosa manca.",
+      "- Diagnostica anche eventuali falsi positivi (per esempio permessi file o core.filemode su Windows).",
+      "- Se i workspace sono sul computer dell'utente e serve accesso locale, usa room-cli mac run (o chiedi all'utente se l'accesso non è attivo).",
+      "- Alla fine riesegui room-cli recon scan e verifica git status; rispondi con cosa hai fatto per ogni problema.",
     );
     return lines.join("\n");
   };
@@ -444,6 +495,73 @@ export default async function plugin(room: RoomPluginApi) {
     };
   };
 
+  const solveAllWithAgent = async () => {
+    const snapshot = await runScan(true);
+    const missingEnvIds = snapshot.targets.flatMap((target) => {
+      if (target.exists || target.kind !== "environment" || !target.id.startsWith("env:")) return [];
+      const id = target.id.slice(4).trim();
+      return id ? [id] : [];
+    });
+
+    let cleanupNote: string | null = null;
+    let removed = 0;
+    if (missingEnvIds.length > 0) {
+      const cleanup = await cleanupMissing();
+      removed = cleanup.removedEnvironments;
+      const parts = [`Pulizia automatica workspace mancanti: ${removed} ambienti rimossi, ${cleanup.archivedThreads} thread archiviati.`];
+      if (cleanup.failed.length > 0) {
+        parts.push(`Falliti: ${cleanup.failed.map((item) => `${item.label} (${item.error})`).join("; ")}.`);
+      }
+      cleanupNote = parts.join(" ");
+    }
+
+    const after = await runScan(false);
+    const problems = after.targets.filter(hasProblem);
+    if (problems.length === 0) {
+      return {
+        ok: true,
+        threadId: null,
+        message:
+          removed > 0
+            ? `Pulizia completata: ${removed} ambienti mancanti rimossi, nessun altro problema.`
+            : "Nessun problema da risolvere.",
+      };
+    }
+
+    let projectId: string | null = null;
+    for (const target of problems) {
+      try {
+        projectId = await resolveProjectId(target);
+        break;
+      } catch {
+        // prova con il target successivo
+      }
+    }
+    if (!projectId) {
+      for (const target of after.targets) {
+        try {
+          projectId = await resolveProjectId(target);
+          break;
+        } catch {
+          // prova con il target successivo
+        }
+      }
+    }
+    if (!projectId) throw new Error("Nessun progetto Cloudroom collegato ai workspace.");
+
+    const thread = await room.sdk.threads.spawn({
+      projectId,
+      environment: { type: "project-default" },
+      title: `Recon · risolvi tutti (${problems.length})`,
+      prompt: buildSolveAllPrompt(problems, cleanupNote),
+    });
+    return {
+      ok: true,
+      threadId: thread.id,
+      message: `${removed > 0 ? `${removed} ambienti mancanti rimossi · ` : ""}Cloudroom al lavoro: thread ${thread.id} avviato per ${problems.length} problemi.`,
+    };
+  };
+
   room.rpc.register(rpcContract, {
     recon_get: ({ force }) => runScan(Boolean(force)),
     recon_scan: () => runScan(true),
@@ -456,6 +574,7 @@ export default async function plugin(room: RoomPluginApi) {
       const target = await findGitTarget(targetId);
       return solveWithAgent(target);
     },
+    recon_solve_all: () => solveAllWithAgent(),
     recon_diff: async ({ targetId, file }) => {
       const target = await findGitTarget(targetId);
       const requested = file?.trim() || null;
@@ -474,7 +593,7 @@ export default async function plugin(room: RoomPluginApi) {
     "  room-cli recon clean [--json]",
     "",
     "Scan read-only: branch, stato git, ultimo commit, stack, chiavi .env mancanti, TODO/FIXME.",
-    "Dal pannello: elenco modifiche, diff, commit, stash, scarta, push e pull per workspace, oppure Risolvi tu per aprire un thread Cloudroom.",
+    "Dal pannello: elenco modifiche, diff, commit, stash, scarta, push e pull per workspace, Risolvi tu per un workspace o Risolvi tutti per aprire un thread Cloudroom che sistema ogni problema.",
     "Clean: archivia i thread e rimuove gli ambienti dei workspace mancanti.",
   ].join("\n");
 
