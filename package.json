@@ -1,0 +1,32 @@
+{
+  "name": "room-plugin-recon",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "room": ">=225.0",
+    "roomPluginSdk": ">=0.6.67"
+  },
+  "room": {
+    "name": "Recon",
+    "description": "Ricognizione locale di repository e workspace: branch, modifiche, env, TODO e pulizia dei mancanti.",
+    "branding": {
+      "icon": "Target"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@cloudroom-dev/plugin-sdk": "0.6.67",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}
