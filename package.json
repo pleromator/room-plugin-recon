@@ -1,6 +1,6 @@
 {
   "name": "room-plugin-recon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "room": ">=225.0",

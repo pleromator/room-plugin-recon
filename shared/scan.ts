@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  RECON_MAX_CHANGES,
   RECON_SCAN_MAX_DEPTH,
   RECON_SCAN_MAX_FILES,
   computeRisk,
@@ -10,8 +11,10 @@ import {
   isScannableFile,
   missingEnvKeys,
   parseEnvKeys,
+  parsePorcelainChanges,
   parsePorcelainStatus,
   shouldSkipDir,
+  type ReconChange,
   type ReconCommit,
   type ReconTarget,
   type ReconTargetInput,
@@ -158,6 +161,8 @@ export async function scanTarget(input: ReconTargetInput, options: ScanOptions =
     detached: false,
     dirtyFiles: 0,
     untrackedFiles: 0,
+    changes: [] as ReconChange[],
+    changesTruncated: false,
     lastCommit: null,
     stack: [] as string[],
     packageManager: null,
@@ -202,6 +207,8 @@ export async function scanTarget(input: ReconTargetInput, options: ScanOptions =
   let detached = false;
   let dirtyFiles = 0;
   let untrackedFiles = 0;
+  let changes: ReconChange[] = [];
+  let changesTruncated = false;
   let lastCommit: ReconCommit | null = null;
   let error: string | null = null;
 
@@ -224,6 +231,9 @@ export async function scanTarget(input: ReconTargetInput, options: ScanOptions =
       detached = parsed.detached;
       dirtyFiles = parsed.dirtyFiles;
       untrackedFiles = parsed.untrackedFiles;
+      const allChanges = parsePorcelainChanges(statusResult.stdout);
+      changes = allChanges.slice(0, RECON_MAX_CHANGES);
+      changesTruncated = allChanges.length > RECON_MAX_CHANGES;
       const logResult = await runCommand("git", ["log", "-1", "--format=%ct%x00%h%x00%s"], root, 4000);
       if (logResult.ok) lastCommit = parseLastCommit(logResult.stdout);
     } else if (statusResult.ok) {
@@ -268,6 +278,8 @@ export async function scanTarget(input: ReconTargetInput, options: ScanOptions =
     detached,
     dirtyFiles,
     untrackedFiles,
+    changes,
+    changesTruncated,
     lastCommit,
     stack: detected.stack,
     packageManager: detected.packageManager,

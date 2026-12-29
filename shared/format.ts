@@ -9,6 +9,13 @@ export interface ReconCommit {
   at: number;
 }
 
+export interface ReconChange {
+  path: string;
+  status: string;
+  staged: boolean;
+  untracked: boolean;
+}
+
 export interface ReconTarget {
   id: string;
   path: string;
@@ -27,6 +34,8 @@ export interface ReconTarget {
   detached: boolean;
   dirtyFiles: number;
   untrackedFiles: number;
+  changes: ReconChange[];
+  changesTruncated: boolean;
   lastCommit: ReconCommit | null;
   stack: string[];
   packageManager: string | null;
@@ -109,6 +118,7 @@ export interface ParsedGitStatus {
 
 export const RECON_TTL_MS = 60_000;
 export const RECON_MAX_TARGETS = 60;
+export const RECON_MAX_CHANGES = 200;
 export const RECON_SCAN_MAX_FILES = 220;
 export const RECON_SCAN_MAX_DEPTH = 4;
 
@@ -186,6 +196,28 @@ export function isScannableFile(name: string): boolean {
 
 export function shouldSkipDir(name: string): boolean {
   return SKIP_DIRS.has(name);
+}
+
+export function parsePorcelainChanges(raw: string): ReconChange[] {
+  const changes: ReconChange[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line || line.startsWith("## ")) continue;
+    const status = line.slice(0, 2);
+    let path = line.slice(3);
+    const rename = path.indexOf(" -> ");
+    if (rename >= 0) path = path.slice(rename + 4);
+    if (path.startsWith('"') && path.endsWith('"') && path.length >= 2) path = path.slice(1, -1);
+    path = path.trim();
+    if (!path) continue;
+    const x = status[0] ?? " ";
+    changes.push({
+      path,
+      status: status.trim() || "?",
+      staged: x !== " " && x !== "?",
+      untracked: status === "??",
+    });
+  }
+  return changes;
 }
 
 export function parsePorcelainStatus(raw: string): ParsedGitStatus {
@@ -464,6 +496,11 @@ export function formatTargetLine(target: ReconTarget): string {
       target.untrackedFiles > 0 ? ` (${target.untrackedFiles} untracked)` : ""
     }`,
   );
+  if (target.changes.length > 0) {
+    const shown = target.changes.slice(0, 8).map((change) => `${change.untracked ? "??" : change.status} ${change.path}`);
+    const more = target.dirtyFiles > shown.length ? ` (+${target.dirtyFiles - shown.length})` : "";
+    lines.push(`  file: ${shown.join(", ")}${more}`);
+  }
   if (target.lastCommit) {
     lines.push(
       `  ultimo ${target.lastCommit.hash} ${formatStamp(target.lastCommit.at)} · ${target.lastCommit.subject}`,

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,13 +12,30 @@ import {
   formatReport,
   missingEnvKeys,
   parseEnvKeys,
+  parsePorcelainChanges,
   parsePorcelainStatus,
   summarizeTargets,
   type ReconSnapshot,
   type ReconTarget,
 } from "../shared/format.ts";
 import { cleanupMissingEnvironments } from "../shared/cleanup.ts";
+import { readGitDiff, runGitAction } from "../shared/git-actions.ts";
 import { scanTarget } from "../shared/scan.ts";
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+async function readText(file: string): Promise<string> {
+  return (await readFile(file, "utf8")).replace(/\r\n/g, "\n");
+}
+
+function initRepo(cwd: string): void {
+  git(cwd, ["init", "-b", "main"]);
+  git(cwd, ["config", "user.email", "recon@example.test"]);
+  git(cwd, ["config", "user.name", "Recon Test"]);
+  git(cwd, ["config", "commit.gpgsign", "false"]);
+}
 
 test("parsePorcelainStatus legge branch, upstream, ahead/behind e file", () => {
   const raw = [
@@ -42,6 +60,19 @@ test("parsePorcelainStatus legge branch, upstream, ahead/behind e file", () => {
   const gone = parsePorcelainStatus("## feat...origin/feat [gone]\n");
   assert.equal(gone.branch, "feat");
   assert.equal(gone.upstreamGone, true);
+});
+
+test("parsePorcelainChanges elenca stato, staged e untracked", () => {
+  const changes = parsePorcelainChanges(
+    ["## main...origin/main", " M src/app.ts", "?? notes.txt", "A  new.ts", "R  old.ts -> renamed.ts", "MM both.ts"].join("\n"),
+  );
+  assert.deepEqual(changes, [
+    { path: "src/app.ts", status: "M", staged: false, untracked: false },
+    { path: "notes.txt", status: "??", staged: false, untracked: true },
+    { path: "new.ts", status: "A", staged: true, untracked: false },
+    { path: "renamed.ts", status: "R", staged: true, untracked: false },
+    { path: "both.ts", status: "MM", staged: true, untracked: false },
+  ]);
 });
 
 test("parseEnvKeys e missingEnvKeys ignorano commenti ed export", () => {
@@ -78,6 +109,11 @@ test("computeRisk e summarizeTargets classificano i segnali", () => {
     detached: false,
     dirtyFiles: 2,
     untrackedFiles: 1,
+    changes: [
+      { path: "src/app.ts", status: "M", staged: false, untracked: false },
+      { path: "scratch.txt", status: "??", staged: false, untracked: true },
+    ],
+    changesTruncated: false,
     lastCommit: null,
     stack: ["Node"],
     packageManager: "npm",
@@ -131,6 +167,8 @@ test("formatReport include riepilogo e target", () => {
     detached: false,
     dirtyFiles: 1,
     untrackedFiles: 0,
+    changes: [{ path: "src/app.ts", status: "M", staged: false, untracked: false }],
+    changesTruncated: false,
     lastCommit: { hash: "abc1234", subject: "init", at: Date.UTC(2026, 0, 2, 10, 0) },
     stack: ["Node", "TypeScript"],
     packageManager: "npm",
@@ -179,6 +217,8 @@ test("cleanupMissingEnvironments archivia i thread e rimuove gli ambienti mancan
     detached: false,
     dirtyFiles: 0,
     untrackedFiles: 0,
+    changes: [],
+    changesTruncated: false,
     lastCommit: null,
     stack: [],
     packageManager: null,
@@ -267,6 +307,8 @@ test("scanTarget legge un repository git reale", async () => {
     assert.equal(target.branch, "main");
     assert.ok(target.dirtyFiles >= 2);
     assert.ok(target.untrackedFiles >= 1);
+    assert.ok(target.changes.some((change) => change.path === "app.ts" && !change.untracked));
+    assert.ok(target.changes.some((change) => change.path === "scratch.txt" && change.untracked));
     assert.equal(target.lastCommit?.subject, "init");
     assert.ok(target.stack.includes("Node"));
     assert.ok(target.stack.includes("TypeScript"));
@@ -296,5 +338,78 @@ test("scanTarget legge un repository git reale", async () => {
     assert.ok(missing.flags.includes("missing"));
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("git actions committano, mettono in stash, scartano e sincronizzano", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "recon-actions-"));
+  const bare = await mkdtemp(join(tmpdir(), "recon-bare-"));
+  const clone = await mkdtemp(join(tmpdir(), "recon-clone-"));
+  try {
+    initRepo(dir);
+    await writeFile(join(dir, "app.ts"), "export const x = 1;\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-m", "init"]);
+
+    await writeFile(join(dir, "app.ts"), "export const x = 2;\n");
+    await writeFile(join(dir, "notes.txt"), "untracked\n");
+    const diff = await readGitDiff(dir, { path: "app.ts", status: "M", staged: false, untracked: false }, "app.ts");
+    assert.match(diff.text, /\+export const x = 2;/);
+    const untrackedDiff = await readGitDiff(dir, { path: "notes.txt", status: "??", staged: false, untracked: true }, "notes.txt");
+    assert.match(untrackedDiff.text, /untracked/);
+
+    const committed = await runGitAction(dir, "commit", "feat: update app");
+    assert.equal(committed.ok, true, committed.message);
+    assert.match(committed.message, /Commit /);
+    assert.equal(git(dir, ["status", "--porcelain"]), "");
+    assert.equal(git(dir, ["log", "-1", "--format=%s"]), "feat: update app");
+
+    await writeFile(join(dir, "app.ts"), "export const x = 3;\n");
+    await writeFile(join(dir, "stash.txt"), "keep me\n");
+    const stashed = await runGitAction(dir, "stash");
+    assert.equal(stashed.ok, true, stashed.message);
+    assert.equal(git(dir, ["status", "--porcelain"]), "");
+    assert.match(git(dir, ["stash", "list"]), /recon /);
+    git(dir, ["stash", "pop"]);
+    assert.equal(await readText(join(dir, "app.ts")), "export const x = 3;\n");
+    const discardedPopped = await runGitAction(dir, "discard");
+    assert.equal(discardedPopped.ok, true, discardedPopped.message);
+    assert.equal(await readText(join(dir, "app.ts")), "export const x = 2;\n");
+    assert.equal(existsSync(join(dir, "stash.txt")), false);
+
+    await writeFile(join(dir, ".gitignore"), "ignored.log\n");
+    git(dir, ["add", ".gitignore"]);
+    git(dir, ["commit", "-m", "chore: ignore log"]);
+    await writeFile(join(dir, "app.ts"), "export const x = 4;\n");
+    await writeFile(join(dir, "trash.txt"), "delete me\n");
+    await writeFile(join(dir, "ignored.log"), "keep ignored\n");
+    const discarded = await runGitAction(dir, "discard");
+    assert.equal(discarded.ok, true, discarded.message);
+    assert.equal(await readText(join(dir, "app.ts")), "export const x = 2;\n");
+    assert.equal(existsSync(join(dir, "trash.txt")), false);
+    assert.equal(existsSync(join(dir, "ignored.log")), true);
+
+    git(bare, ["init", "--bare", "-b", "main"]);
+    git(dir, ["remote", "add", "origin", bare]);
+    git(dir, ["push", "-u", "origin", "main"]);
+    await writeFile(join(dir, "app.ts"), "export const x = 5;\n");
+    await runGitAction(dir, "commit", "feat: push me");
+    const pushed = await runGitAction(dir, "push");
+    assert.equal(pushed.ok, true, pushed.message);
+    assert.equal(git(dir, ["rev-list", "--count", "@{u}..HEAD"]), "0");
+
+    git(clone, ["clone", bare, "."]);
+    git(clone, ["config", "user.email", "recon@example.test"]);
+    git(clone, ["config", "user.name", "Recon Test"]);
+    await writeFile(join(dir, "app.ts"), "export const x = 6;\n");
+    await runGitAction(dir, "commit", "feat: pull me");
+    await runGitAction(dir, "push");
+    const pulled = await runGitAction(clone, "pull");
+    assert.equal(pulled.ok, true, pulled.message);
+    assert.equal(await readText(join(clone, "app.ts")), "export const x = 6;\n");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(bare, { recursive: true, force: true });
+    await rm(clone, { recursive: true, force: true });
   }
 });

@@ -7,6 +7,7 @@ import {
   useRpc,
 } from "@cloudroom-dev/plugin-sdk/app";
 import type { rpcContract } from "./server";
+import type { ReconGitAction } from "./shared/git-actions";
 import {
   formatBranchLine,
   formatClock,
@@ -53,106 +54,348 @@ function flagLabel(flag: string): string {
   return FLAG_LABELS[flag] ?? flag;
 }
 
+interface DiffState {
+  targetId: string;
+  file: string | null;
+  text: string;
+  truncated: boolean;
+  binary: boolean;
+  loading: boolean;
+  error: string | null;
+}
+
 function TargetRow({
   target,
   selected,
   onSelect,
+  actionBusy,
+  onAction,
+  onSolve,
+  onShowDiff,
+  onCloseDiff,
+  diff,
 }: {
   target: ReconTarget;
   selected: boolean;
   onSelect: () => void;
+  actionBusy: string | null;
+  onAction: (target: ReconTarget, action: ReconGitAction, message?: string) => Promise<boolean>;
+  onSolve: (target: ReconTarget) => Promise<boolean>;
+  onShowDiff: (target: ReconTarget, file: string | null) => void;
+  onCloseDiff: () => void;
+  diff: DiffState | null;
 }) {
   const tone = riskColor(target.risk);
   const stack = target.stack.length > 0 ? target.stack : [];
   const flagged = target.flags.filter((flag) => flag !== "todo" && flag !== "fixme" && flag !== "non-git");
+  const [message, setMessage] = useState("");
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  useEffect(() => {
+    if (!selected) setConfirmDiscard(false);
+  }, [selected]);
+
+  const busy = (action: ReconGitAction) => actionBusy === `${target.id}:${action}`;
+  const solving = actionBusy === `${target.id}:solve`;
+  const anyBusy = actionBusy !== null && actionBusy.startsWith(`${target.id}:`);
+  const diffOpen = diff && diff.targetId === target.id ? diff : null;
+  const submitCommit = async () => {
+    if (message.trim().length === 0 || anyBusy) return;
+    const ok = await onAction(target, "commit", message);
+    if (ok) setMessage("");
+  };
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-pressed={selected}
-      title="Seleziona target per il lock del reticolo"
-      className={`hx-row block w-full border-b px-0 py-3 text-left ${selected ? "hx-row-selected" : ""}`}
-      style={{ borderColor: C.lineSoft, borderLeft: `2px solid ${tone}` }}
-    >
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="w-10 shrink-0 text-[9px] font-bold uppercase tracking-[0.12em]" style={{ color: tone }}>
-          {riskLabel(target.risk)}
-        </span>
-        <span className="min-w-0 text-[14px] font-semibold" style={{ color: C.ink }}>
-          {target.label}
-        </span>
-        <span className="text-[9px] uppercase tracking-[0.12em]" style={{ color: C.faint }}>
-          {target.kind === "project-source" ? "progetto" : "ambiente"}
-        </span>
-        {target.isWorktree ? <Chip label="worktree" color={C.info} /> : null}
-        {target.projectName && target.projectName !== target.label ? (
-          <span className="text-[9px]" style={{ color: C.faint }}>
-            {target.projectName}
+    <div className="border-b" style={{ borderColor: C.lineSoft }}>
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-pressed={selected}
+        aria-expanded={selected}
+        title={target.isGitRepo ? "Seleziona target e apri le decisioni git" : "Seleziona target per il lock del reticolo"}
+        className={`hx-row block w-full border-l-2 px-0 py-3 text-left ${selected ? "hx-row-selected" : ""}`}
+        style={{ borderColor: C.lineSoft, borderLeftColor: tone }}
+      >
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="w-10 shrink-0 text-[9px] font-bold uppercase tracking-[0.12em]" style={{ color: tone }}>
+            {riskLabel(target.risk)}
           </span>
-        ) : null}
-      </div>
-      <div className="mt-1 break-all text-[11px]" style={{ color: C.dim }} title={target.path}>
-        {target.path}
-      </div>
-
-      {!target.exists ? (
-        <div className="mt-2 text-[11px]" style={{ color: C.error }}>
-          path mancante{target.error ? ` · ${target.error}` : ""}
-        </div>
-      ) : (
-        <>
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-            <span style={{ color: target.isGitRepo ? C.ink : C.dim }}>
-              {target.isGitRepo ? formatBranchLine(target) : "non git"}
+          <span className="min-w-0 text-[14px] font-semibold" style={{ color: C.ink }}>
+            {target.label}
+          </span>
+          <span className="text-[9px] uppercase tracking-[0.12em]" style={{ color: C.faint }}>
+            {target.kind === "project-source" ? "progetto" : "ambiente"}
+          </span>
+          {target.isWorktree ? <Chip label="worktree" color={C.info} /> : null}
+          {target.projectName && target.projectName !== target.label ? (
+            <span className="text-[9px]" style={{ color: C.faint }}>
+              {target.projectName}
             </span>
-            {target.isGitRepo ? (
-              <span style={{ color: target.dirtyFiles > 0 ? C.warn : C.dim }}>
-                sporchi {target.dirtyFiles}
-                {target.untrackedFiles > 0 ? ` (${target.untrackedFiles} untracked)` : ""}
-              </span>
-            ) : null}
-            {target.lastCommit ? (
-              <span className="truncate" style={{ color: C.dim }}>
-                ultimo {target.lastCommit.hash} · {formatRelative(target.lastCommit.at)} · {target.lastCommit.subject}
-              </span>
-            ) : null}
-            {target.error ? <span style={{ color: C.error }}>{target.error}</span> : null}
-          </div>
-
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {flagged.map((flag) => (
-              <Chip
-                key={flag}
-                label={flagLabel(flag)}
-                color={flag === "ahead" || flag === "dirty" || flag === "env-missing" || flag === "detached" || flag === "gone" ? C.warn : C.dim}
-              />
-            ))}
-            {stack.map((item) => (
-              <Chip key={item} label={item} color={C.dim} />
-            ))}
-            {target.packageManager ? <Chip label={target.packageManager} color={C.dim} /> : null}
-            {target.envExample && target.envMissingKeys.length === 0 ? (
-              <Chip label="env ok" color={C.ok} />
-            ) : null}
-            {target.todoCount > 0 ? <Chip label={`todo ${target.todoCount}`} color={C.faint} /> : null}
-            {target.fixmeCount > 0 ? <Chip label={`fixme ${target.fixmeCount}`} color={C.warn} /> : null}
-          </div>
-
-          {target.envMissingKeys.length > 0 ? (
-            <div className="mt-2 text-[11px]" style={{ color: C.warn }}>
-              env mancanti ({target.envMissingKeys.length}): {target.envMissingKeys.join(", ")}
-            </div>
           ) : null}
+        </div>
+        <div className="mt-1 break-all text-[11px]" style={{ color: C.dim }} title={target.path}>
+          {target.path}
+        </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] uppercase tracking-[0.1em]" style={{ color: C.faint }}>
-            <span>{target.filesScanned} file letti</span>
-            {target.truncated ? <span>scansione parziale</span> : null}
-            {target.lastCommit ? <span>{formatStamp(target.lastCommit.at)}</span> : null}
+        {!target.exists ? (
+          <div className="mt-2 text-[11px]" style={{ color: C.error }}>
+            path mancante{target.error ? ` · ${target.error}` : ""}
           </div>
-        </>
-      )}
-    </button>
+        ) : (
+          <>
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+              <span style={{ color: target.isGitRepo ? C.ink : C.dim }}>
+                {target.isGitRepo ? formatBranchLine(target) : "non git"}
+              </span>
+              {target.isGitRepo ? (
+                <span style={{ color: target.dirtyFiles > 0 ? C.warn : C.dim }}>
+                  sporchi {target.dirtyFiles}
+                  {target.untrackedFiles > 0 ? ` (${target.untrackedFiles} untracked)` : ""}
+                </span>
+              ) : null}
+              {target.lastCommit ? (
+                <span className="truncate" style={{ color: C.dim }}>
+                  ultimo {target.lastCommit.hash} · {formatRelative(target.lastCommit.at)} · {target.lastCommit.subject}
+                </span>
+              ) : null}
+              {target.error ? <span style={{ color: C.error }}>{target.error}</span> : null}
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {flagged.map((flag) => (
+                <Chip
+                  key={flag}
+                  label={flagLabel(flag)}
+                  color={flag === "ahead" || flag === "dirty" || flag === "env-missing" || flag === "detached" || flag === "gone" ? C.warn : C.dim}
+                />
+              ))}
+              {stack.map((item) => (
+                <Chip key={item} label={item} color={C.dim} />
+              ))}
+              {target.packageManager ? <Chip label={target.packageManager} color={C.dim} /> : null}
+              {target.envExample && target.envMissingKeys.length === 0 ? (
+                <Chip label="env ok" color={C.ok} />
+              ) : null}
+              {target.todoCount > 0 ? <Chip label={`todo ${target.todoCount}`} color={C.faint} /> : null}
+              {target.fixmeCount > 0 ? <Chip label={`fixme ${target.fixmeCount}`} color={C.warn} /> : null}
+            </div>
+
+            {target.envMissingKeys.length > 0 ? (
+              <div className="mt-2 text-[11px]" style={{ color: C.warn }}>
+                env mancanti ({target.envMissingKeys.length}): {target.envMissingKeys.join(", ")}
+              </div>
+            ) : null}
+
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] uppercase tracking-[0.1em]" style={{ color: C.faint }}>
+              <span>{target.filesScanned} file letti</span>
+              {target.truncated ? <span>scansione parziale</span> : null}
+              {target.lastCommit ? <span>{formatStamp(target.lastCommit.at)}</span> : null}
+              {target.isGitRepo ? (
+                <span style={{ color: selected ? C.accent : C.faint }}>{selected ? "▾ decisioni" : "▸ decisioni"}</span>
+              ) : null}
+            </div>
+          </>
+        )}
+      </button>
+
+      {selected && target.exists && target.isGitRepo ? (
+        <div className="border-t px-3 py-3" style={{ borderColor: C.lineSoft, background: C.panel }}>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 text-[9px] uppercase tracking-[0.14em]" style={{ color: C.dim }}>
+              <span>// decisioni git · {target.label}</span>
+              {target.changes.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onShowDiff(target, null)}
+                  className="underline-offset-2 hover:underline"
+                  style={{ color: C.dim }}
+                >
+                  diff completo
+                </button>
+              ) : null}
+            </div>
+
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border px-2.5 py-2"
+              style={{ borderColor: C.accent, background: "rgba(255,189,69,.06)" }}
+            >
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold uppercase tracking-[0.12em]" style={{ color: C.ink }}>
+                  risolvi con Cloudroom
+                </div>
+                <div className="mt-0.5 text-[9px]" style={{ color: C.dim }}>
+                  apre un thread agente con path, branch e modifiche di questo workspace
+                </div>
+              </div>
+              <TermButton
+                onClick={() => void onSolve(target)}
+                disabled={anyBusy}
+                title="Apre un thread Cloudroom che diagnostica e sistema questo workspace"
+              >
+                {solving ? "Avvio…" : "Risolvi tu ▸"}
+              </TermButton>
+            </div>
+
+            {target.changes.length > 0 ? (
+              <div className="border" style={{ borderColor: C.lineSoft }}>
+                <div className="max-h-[190px] overflow-y-auto">
+                  {target.changes.map((change, index) => {
+                    const isOpen = diffOpen?.file === change.path;
+                    return (
+                      <div
+                        key={`${change.path}:${change.status}:${index}`}
+                        className="flex items-center gap-2 border-b px-2 py-1 text-[10px]"
+                        style={{ borderColor: C.lineSoft }}
+                      >
+                        <span className="w-6 shrink-0 text-center font-bold" style={{ color: change.untracked ? C.info : C.warn }}>
+                          {change.untracked ? "??" : change.status}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate" style={{ color: C.ink }} title={change.path}>
+                          {change.path}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => (isOpen ? onCloseDiff() : onShowDiff(target, change.path))}
+                          className="hx-btn px-1.5 py-0.5 text-[9px] uppercase tracking-[0.1em]"
+                        >
+                          {isOpen ? "chiudi" : "diff"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                {target.changesTruncated ? (
+                  <div className="px-2 py-1 text-[9px] uppercase tracking-[0.1em]" style={{ color: C.faint }}>
+                    lista parziale · {target.dirtyFiles} file sporchi
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="text-[10px] uppercase tracking-[0.12em]" style={{ color: C.ok }}>
+                working tree pulito
+              </div>
+            )}
+
+            {diffOpen ? (
+              <div className="border" style={{ borderColor: C.lineSoft, background: C.bg }}>
+                <div className="flex items-center justify-between gap-2 border-b px-2 py-1 text-[9px] uppercase tracking-[0.12em]" style={{ borderColor: C.lineSoft, color: C.dim }}>
+                  <span className="truncate">diff · {diffOpen.file ?? "workspace"}</span>
+                  <button type="button" onClick={onCloseDiff} className="underline-offset-2 hover:underline">
+                    chiudi
+                  </button>
+                </div>
+                {diffOpen.loading ? (
+                  <div className="px-2 py-2 text-[10px]" style={{ color: C.dim }}>carico diff…</div>
+                ) : diffOpen.error ? (
+                  <div className="px-2 py-2 text-[10px]" style={{ color: C.error }}>{diffOpen.error}</div>
+                ) : diffOpen.binary ? (
+                  <div className="px-2 py-2 text-[10px]" style={{ color: C.dim }}>file binario</div>
+                ) : diffOpen.text.trim().length === 0 ? (
+                  <div className="px-2 py-2 text-[10px]" style={{ color: C.dim }}>nessuna differenza testuale</div>
+                ) : (
+                  <pre
+                    className="max-h-[240px] overflow-auto whitespace-pre-wrap break-words px-2 py-2 text-[10px] leading-relaxed"
+                    style={{ color: C.ink }}
+                  >
+                    {diffOpen.text}
+                    {diffOpen.truncated ? "\n… diff troncato" : ""}
+                  </pre>
+                )}
+              </div>
+            ) : null}
+
+            {target.dirtyFiles > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[9px] uppercase tracking-[0.16em]" style={{ color: C.faint }}>commit</span>
+                <input
+                  value={message}
+                  onChange={(event) => setMessage(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void submitCommit();
+                    }
+                  }}
+                  placeholder="messaggio commit…"
+                  className="hx-input min-w-[200px] flex-1 px-2.5 py-1.5 text-[11px]"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <TermButton
+                  onClick={() => void submitCommit()}
+                  disabled={anyBusy || message.trim().length === 0}
+                  title="git add -A && git commit -m ..."
+                >
+                  {busy("commit") ? "Commit…" : "Commit tutto"}
+                </TermButton>
+              </div>
+            ) : null}
+
+            {target.dirtyFiles > 0 || target.ahead > 0 || target.behind > 0 || target.upstreamGone ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {target.dirtyFiles > 0 ? (
+                  <>
+                    <TermButton
+                      onClick={() => void onAction(target, "stash")}
+                      disabled={anyBusy}
+                      title="Mette da parte le modifiche (recuperabili con git stash pop)"
+                    >
+                      {busy("stash") ? "Stash…" : "Stash"}
+                    </TermButton>
+                    {!confirmDiscard ? (
+                      <TermButton
+                        onClick={() => setConfirmDiscard(true)}
+                        disabled={anyBusy}
+                        title="Riporta i file all'ultimo commit; irreversibile"
+                      >
+                        {busy("discard") ? "Scarto…" : "Scarta…"}
+                      </TermButton>
+                    ) : null}
+                  </>
+                ) : null}
+                {target.ahead > 0 || target.upstreamGone ? (
+                  <TermButton onClick={() => void onAction(target, "push")} disabled={anyBusy} title="git push">
+                    {busy("push") ? "Push…" : `Push${target.ahead > 0 ? ` (${target.ahead})` : ""}`}
+                  </TermButton>
+                ) : null}
+                {target.behind > 0 ? (
+                  <TermButton onClick={() => void onAction(target, "pull")} disabled={anyBusy} title="git pull --ff-only">
+                    {busy("pull") ? "Pull…" : `Pull (${target.behind})`}
+                  </TermButton>
+                ) : null}
+              </div>
+            ) : (
+              <div className="text-[9px] uppercase tracking-[0.12em]" style={{ color: C.faint }}>
+                nulla da decidere · branch allineato
+              </div>
+            )}
+
+            {confirmDiscard && target.dirtyFiles > 0 ? (
+              <div className="border px-2.5 py-2" style={{ borderColor: C.error, background: "rgba(255,107,74,.07)" }}>
+                <div className="text-[10px] leading-relaxed" style={{ color: C.error }}>
+                  Scartare {target.dirtyFiles} file? {target.untrackedFiles > 0 ? `${target.untrackedFiles} untracked verranno eliminati. ` : ""}
+                  Operazione irreversibile; usa Stash per conservarli.
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <TermButton
+                    onClick={() => {
+                      setConfirmDiscard(false);
+                      void onAction(target, "discard");
+                    }}
+                    disabled={anyBusy}
+                  >
+                    {busy("discard") ? "Scarto…" : "Conferma scarta"}
+                  </TermButton>
+                  <TermButton onClick={() => setConfirmDiscard(false)} disabled={anyBusy}>
+                    Annulla
+                  </TermButton>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -166,9 +409,11 @@ function ReconPage() {
   const [query, setQuery] = useState("");
   const [riskFilter, setRiskFilter] = useState<ReconRisk | "all">("all");
   const [now, setNow] = useState(() => Date.now());
-  const [flash, setFlash] = useState<string | null>(null);
+  const [flash, setFlash] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [showHelp, setShowHelp] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [diff, setDiff] = useState<DiffState | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const boot = useBootOnce();
 
@@ -237,6 +482,72 @@ function ReconPage() {
     return counts;
   }, [targets]);
 
+  const runGitAction = useCallback(
+    async (target: ReconTarget, action: ReconGitAction, message?: string): Promise<boolean> => {
+      setActionBusy(`${target.id}:${action}`);
+      try {
+        const result = await rpc.call("recon_git_action", { targetId: target.id, action, message });
+        setSnapshot(result.snapshot);
+        setFlash({ tone: result.ok ? "ok" : "error", text: result.message });
+        if (result.ok) {
+          setDiff((current) => (current?.targetId === target.id ? null : current));
+        }
+        return result.ok;
+      } catch (err) {
+        setFlash({ tone: "error", text: err instanceof Error ? err.message : String(err) });
+        return false;
+      } finally {
+        setActionBusy(null);
+      }
+    },
+    [rpc],
+  );
+
+  const solveTarget = useCallback(
+    async (target: ReconTarget): Promise<boolean> => {
+      setActionBusy(`${target.id}:solve`);
+      try {
+        const result = await rpc.call("recon_solve", { targetId: target.id });
+        setFlash({ tone: result.ok ? "ok" : "error", text: result.message });
+        return result.ok;
+      } catch (err) {
+        setFlash({ tone: "error", text: err instanceof Error ? err.message : String(err) });
+        return false;
+      } finally {
+        setActionBusy(null);
+      }
+    },
+    [rpc],
+  );
+
+  const showDiff = useCallback(
+    async (target: ReconTarget, file: string | null) => {
+      setDiff({ targetId: target.id, file, text: "", truncated: false, binary: false, loading: true, error: null });
+      try {
+        const result = await rpc.call("recon_diff", { targetId: target.id, file });
+        setDiff((current) =>
+          current && current.targetId === target.id && current.file === file
+            ? { ...current, ...result, loading: false, error: null }
+            : current,
+        );
+      } catch (err) {
+        setDiff((current) =>
+          current && current.targetId === target.id && current.file === file
+            ? {
+                ...current,
+                loading: false,
+                text: "",
+                truncated: false,
+                binary: false,
+                error: err instanceof Error ? err.message : String(err),
+              }
+            : current,
+        );
+      }
+    },
+    [rpc],
+  );
+
   const report = useMemo(() => (snapshot ? formatReport(snapshot) : ""), [snapshot]);
   const summary = snapshot?.summary ?? null;
   const missingEnvCount = useMemo(
@@ -259,7 +570,10 @@ function ReconPage() {
         const first = result.failed[0];
         parts.push(`${result.failed.length} falliti (${first?.label}: ${first?.error})`);
       }
-      setFlash(parts.length > 0 ? `Pulizia: ${parts.join(" · ")}.` : "Nessun ambiente mancante da pulire.");
+      setFlash({
+        tone: "ok",
+        text: parts.length > 0 ? `Pulizia: ${parts.join(" · ")}.` : "Nessun ambiente mancante da pulire.",
+      });
       await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -271,13 +585,13 @@ function ReconPage() {
   const copyReport = async () => {
     if (!report) return;
     const ok = await experimental_copyToClipboard({ text: report });
-    setFlash(ok ? "Report Recon copiato negli appunti." : "Copia non riuscita.");
+    setFlash({ tone: ok ? "ok" : "error", text: ok ? "Report Recon copiato negli appunti." : "Copia non riuscita." });
   };
 
   const copyError = async () => {
     if (!error) return;
     const ok = await experimental_copyToClipboard({ text: error });
-    setFlash(ok ? "Errore copiato negli appunti." : "Copia non riuscita.");
+    setFlash({ tone: ok ? "ok" : "error", text: ok ? "Errore copiato negli appunti." : "Copia non riuscita." });
   };
 
   const downloadReport = async () => {
@@ -286,10 +600,10 @@ function ReconPage() {
       fileName: `recon-${formatDay(now)}-${formatClock(now).replaceAll(":", "")}.map`,
       blob: new Blob([report], { type: "text/plain;charset=utf-8" }),
     });
-    setFlash(result === "started" ? "Mappa salvata." : "Salvataggio non riuscito.");
+    setFlash({ tone: result === "started" ? "ok" : "error", text: result === "started" ? "Mappa salvata." : "Salvataggio non riuscito." });
   };
 
-  const statusColor = error ? C.error : loading || scanning ? C.warn : C.ok;
+  const statusColor = error ? C.error : loading || scanning || actionBusy ? C.warn : C.ok;
   const riskFilters: { id: ReconRisk | "all"; label: string }[] = [
     { id: "all", label: "Tutti" },
     { id: "error", label: "Err" },
@@ -301,7 +615,7 @@ function ReconPage() {
 
   useHotkeys({
     onRefresh: () => {
-      if (!scanning && !loading && !cleaning) void load(true);
+      if (!scanning && !loading && !cleaning && !actionBusy) void load(true);
     },
     onSearch: () => searchRef.current?.focus(),
     onEscape: () => {
@@ -309,6 +623,7 @@ function ReconPage() {
       setQuery("");
       setRiskFilter("all");
       setSelectedId(null);
+      setDiff(null);
     },
     onHelp: () => setShowHelp((value) => !value),
   });
@@ -330,11 +645,11 @@ function ReconPage() {
         <PluginHeader
           eyebrow="// cloudroom recon · scansione locale read-only"
           title="Recon"
-          subtitle="Mappa dei workspace. Branch, sporcizia, env e marker; pulizia su richiesta."
+          subtitle="Mappa dei workspace. Branch, sporcizia, env e marker; decisioni git e pulizia su richiesta."
           clock={formatClock(now)}
           statusColor={statusColor}
-          statusPulse={Boolean(loading || scanning || error)}
-          statusLabel={error ? "degradato" : loading || scanning ? "scan" : "mappa"}
+          statusPulse={Boolean(loading || scanning || error || actionBusy)}
+          statusLabel={error ? "degradato" : actionBusy ? "azione" : loading || scanning ? "scan" : "mappa"}
           statusMeta={
             snapshot
               ? `${snapshot.scanMs}ms${snapshot.cached ? " cache" : ""} · ${formatRelative(snapshot.at, now)}`
@@ -367,11 +682,11 @@ function ReconPage() {
             `ultima scansione ${snapshot ? formatStamp(snapshot.at) : "—"}`,
             `fonte ${snapshot?.cached ? "cache" : "live"}`,
             `scan ${snapshot ? `${snapshot.scanMs}ms` : "—"}`,
-            "read-only",
+            "scan read-only",
           ]}
           warnings={snapshot?.warnings.length ?? 0}
           warningDetail={snapshot?.warnings.join(" · ")}
-          busy={scanning ? "scansione…" : cleaning ? "pulizia…" : loading ? "carico…" : null}
+          busy={actionBusy ? "azione git…" : scanning ? "scansione…" : cleaning ? "pulizia…" : loading ? "carico…" : null}
         />
         <ShortcutHelp
           open={showHelp}
@@ -393,8 +708,8 @@ function ReconPage() {
         ) : null}
 
         {flash ? (
-          <Banner tone="ok" className="mt-4">
-            {flash}
+          <Banner tone={flash.tone} className="mt-4">
+            {flash.text}
           </Banner>
         ) : null}
 
@@ -659,7 +974,16 @@ function ReconPage() {
                   key={target.id}
                   target={target}
                   selected={target.id === selectedId}
-                  onSelect={() => setSelectedId(target.id)}
+                  onSelect={() => {
+                    setSelectedId((current) => (current === target.id ? null : target.id));
+                    setDiff(null);
+                  }}
+                  actionBusy={actionBusy}
+                  onAction={runGitAction}
+                  onSolve={solveTarget}
+                  onShowDiff={(item, file) => void showDiff(item, file)}
+                  onCloseDiff={() => setDiff(null)}
+                  diff={diff}
                 />
               ))}
             </div>
@@ -667,7 +991,7 @@ function ReconPage() {
         </section>
 
         <footer className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[9px] uppercase tracking-[0.16em]" style={{ color: C.faint }}>
-          <span>scan read-only · pulizia esplicita · cache 60s</span>
+          <span>scan read-only · decisioni git esplicite · cache 60s</span>
           <span>
             {snapshot
               ? `ultima scansione ${formatStamp(snapshot.at)}${snapshot.cached ? " · da cache" : ""}`
